@@ -26,10 +26,10 @@ Result: PASS for all 15 instruction-routing cases by manual review against `SKIL
 
 ## Execution tests
 
-PASS: frontmatter, references, 15 instruction scenarios, forbidden executable/dependency scan, and qpdf valid/corrupted-input smoke tests.
+PASS: frontmatter, references, 15 instruction scenarios, forbidden executable/dependency scan, and the executed qpdf valid-PDF lock/unlock plus corrupted-PDF rejection smoke tests.
 
 ZIP packaging validation is performed after archive creation against Agensi’s requirements: one ZIP, one `SKILL.md`, text-only package contents, no executable extensions or bundled dependencies, fewer than 1,000 files, and under 50 MB.
 
 Final archive result: 9 entries, 1 `SKILL.md`, 0 forbidden entries, approximately 10 KB: PASS.
 
-Not executed: live qpdf/LibreOffice/browser conversion. The package intentionally ships no executables or dependencies; those tests require the buyer’s runtime and approved input documents.
+Not executed: LibreOffice, browser conversion, and remote DOCX conversion. Those require the buyer’s runtime and approved input documents; qpdf smoke tests were executed locally using the project’s existing qpdf binary and are not bundled.

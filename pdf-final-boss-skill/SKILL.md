@@ -2,7 +2,7 @@
 name: pdf-final-boss
 description: Process PDFs and supported document formats through authorized unlock, lock, and conversion workflows while protecting passwords and document privacy.
 summary: Authorized PDF unlock, AES-256 lock, and document-to-PDF workflows with privacy-safe error handling.
-version: 1.0.0
+version: 1.0.1
 tags: [pdf, document-conversion, privacy, security, qpdf, libreoffice]
 keywords: [unlock PDF, lock PDF, encrypt PDF, convert to PDF, qpdf, LibreOffice]
 use_cases: [authorized PDF processing, document conversion, secure PDF handling]
@@ -17,6 +17,8 @@ Use this skill for authorized PDF processing and conversion. It documents the ve
 Before processing, confirm that the requester owns the document or has explicit permission. Do not crack, guess, bypass, or remove an unknown password or access restriction. If authorization is unclear, stop and ask for confirmation. Never reveal passwords, full document contents, API keys, or confidential excerpts in chat, logs, reports, or filenames.
 
 Use local processing when practical. Send a document to a remote converter only after the user explicitly approves that data transfer. Treat temporary files and generated PDFs as sensitive; delete them when the chosen tool permits it.
+
+Enforce the verified 100 MB maximum input size before processing. If secure password input is unavailable, do not accept or process a password-protected PDF and do not continue the lock workflow; stop and request a secure input channel.
 
 ## Choose one verified operation
 
