@@ -1,3 +1,5 @@
+import { version } from "../../package.json";
+
 export function Footer() {
   return (
     <footer id="inquiries" className="footer">
@@ -8,16 +10,20 @@ export function Footer() {
               <div className="footer-brand-row">
                 <span className="footer-logo">PdfFinalBoss</span>
                 <details className="version-details">
-                  <summary className="version-badge" aria-label="Show release notes for version 1.3.2">
-                    v1.3.2
+                  <summary className="version-badge" aria-label={`Show release notes for version ${version}`}>
+                    v{version}
                   </summary>
                   <div className="version-notes" aria-label="Release history">
                     <strong className="version-history-title">Release history</strong>
                     <section className="version-release">
                       <div className="version-release-heading">
-                        <strong>v1.3.2</strong>
+                        <strong>v{version}</strong>
                         <span className="version-current">Current</span>
                       </div>
+                      <p className="version-description">Searchable PDF toolkit, browser conversions and editing, plus optional Office conversion on the server.</p>
+                    </section>
+                    <section className="version-release">
+                      <div className="version-release-heading"><strong>v1.3.2</strong></div>
                       <p className="version-description">Improved the mobile experience on phone-sized screens.</p>
                       <ul>
                         <li>Fixed upload controls overflowing on narrow screens</li>

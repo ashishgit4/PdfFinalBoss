@@ -1,6 +1,7 @@
 ﻿import express from 'express';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
+import os from 'node:os';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
@@ -234,7 +235,7 @@ try {
 }
 
 const upload = multer({ 
-  dest: 'uploads/',
+  dest: uploadsDir,
   limits: { fileSize: 100 * 1024 * 1024 } // Strict 100MB file limit
 });
 const filesDb = new Map(); // fileId -> { path, originalname, uploadTime, encrypted, pdfHash }
@@ -444,7 +445,8 @@ app.post('/api/lock', async (req, res) => {
 // API 3.5: Multi-Format Document to PDF Conversion
 const ALLOWED_CONVERT_EXTENSIONS = [
   '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
-  '.jpg', '.jpeg', '.png', '.txt', '.csv', '.html', '.htm', '.md'
+  '.jpg', '.jpeg', '.png', '.txt', '.csv', '.html', '.htm', '.md',
+  '.rtf', '.odt', '.ods', '.odp', '.pdf'
 ];
 
 app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) => {
@@ -456,11 +458,13 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
   const rawInputPath = req.file.path;
   const originalName = req.file.originalname;
   const ext = path.extname(originalName).toLowerCase();
+  const operation = req.body.operation;
 
-  if (!ALLOWED_CONVERT_EXTENSIONS.includes(ext)) {
+  if (!ALLOWED_CONVERT_EXTENSIONS.includes(ext) ||
+      (ext === '.pdf' && !['repair', 'ocr', 'pdfa'].includes(operation))) {
     try { fs.unlinkSync(rawInputPath); } catch (e) {}
     return res.status(400).json({
-      error: `Unsupported file format '${ext}'. Supported formats: Word (.doc, .docx), Excel (.xls, .xlsx), PowerPoint (.ppt, .pptx), Images (.jpg, .jpeg, .png), Text (.txt, .csv), Web (.html, .md)`
+      error: `Unsupported file format or operation for '${ext}'.`
     });
   }
 
@@ -475,7 +479,25 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
   const outputPdfPath = path.join(uploadsDir, `${fileId}.pdf`);
 
   try {
-    if (ext === '.jpg' || ext === '.jpeg' || ext === '.png') {
+    if (ext === '.pdf' && operation !== 'repair') {
+      const ocrArgs = operation === 'pdfa'
+        ? ['--output-type', 'pdfa-2', '--tesseract-timeout', '0']
+        : ['--output-type', 'pdf', '-l', 'eng'];
+      try {
+        await execFilePromise('ocrmypdf', ['--skip-text', '--jobs', '1', '--optimize', '0', ...ocrArgs, path.resolve(inputFilePath), path.resolve(outputPdfPath)], {timeout: 300000});
+        await execFilePromise(qpdfPath, ['--check', '--', outputPdfPath], {timeout: 30000});
+      } catch (error) {
+        if (error.code === 'ENOENT') throw new Error('Install OCRmyPDF on the conversion server to use this tool.');
+        throw new Error(operation === 'pdfa' ? 'This document could not be converted to PDF/A-2b.' : 'OCR could not complete for this document.');
+      }
+    } else if (ext === '.pdf') {
+      try {
+        await execFilePromise(qpdfPath, ['--warning-exit-0', '--', inputFilePath, outputPdfPath], {timeout: 90000});
+        await execFilePromise(qpdfPath, ['--check', '--', outputPdfPath], {timeout: 30000});
+      } catch {
+        throw new Error('This PDF could not be repaired. Unlock encrypted PDFs first.');
+      }
+    } else if (ext === '.jpg' || ext === '.jpeg' || ext === '.png') {
       await convertImageToPDF(inputFilePath, outputPdfPath, ext);
     } else if (ext === '.txt') {
       try {
@@ -499,7 +521,7 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
 
       const absInputPath = path.resolve(fileToConvertPath);
       const absOutputDir = path.resolve(uploadsDir);
-      const tempUserEnvDir = path.join('/tmp', `soffice_env_${fileId}`);
+      const tempUserEnvDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdf-final-boss-'));
 
       const sofficeArgs = [
         '--headless',
@@ -508,7 +530,7 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
         '--nodefault',
         '--nofirststartwizard',
         '--norestore',
-        `-env:UserInstallation=file://${tempUserEnvDir}`,
+        `-env:UserInstallation=${pathToFileURL(tempUserEnvDir).href}`,
         '--convert-to', 'pdf',
         '--outdir', absOutputDir,
         absInputPath
@@ -540,7 +562,7 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
           try { fs.unlinkSync(fileToConvertPath); } catch (e) {}
         }
         
-        if (ext === '.docx' || ext === '.doc') {
+        if (!operation && (ext === '.docx' || ext === '.doc')) {
           console.log('Local LibreOffice process unavailable. Invoking high-fidelity remote DOCX rendering service...');
           await convertDocxViaRemoteService(inputFilePath, outputPdfPath);
         } else {

@@ -1,24 +1,36 @@
 import { Star } from "lucide-react";
 
-const avatars = [
-  "https://github.com/ashishgit4.png",
-  "https://github.com/aakashH242.png",
-  "https://github.com/Sarthak-Pandey.png",
-  "https://github.com/varshith-2010-3-22.png",
-  "https://github.com/shubhampatel2535.png",
+const usernames = [
+  "ashishgit4",
+  "aakashH242",
+  "Sarthak-Pandey",
+  "varshith-2010-3-22",
+  "shubhampatel2535",
 ];
 
 export function CommunityStrip() {
   return (
-    <section className="community-strip" aria-label="Star PdfFinalBoss on GitHub">
-      <a className="community-strip-inner" href="https://github.com/ashishgit4/PdfFinalBoss" target="_blank" rel="noopener noreferrer">
-        <Star aria-hidden="true" className="community-star-icon" fill="currentColor" />
-        <span className="community-avatars" aria-hidden="true">
-          {avatars.map((avatar) => (
-            <img className="community-avatar" src={avatar} alt="" key={avatar} loading="lazy" />
+    <section className="community-strip" aria-label="PdfFinalBoss on GitHub">
+      <div className="community-strip-inner">
+        <a href="https://github.com/ashishgit4/PdfFinalBoss" target="_blank" rel="noopener noreferrer" aria-label="Star PdfFinalBoss on GitHub">
+          <Star aria-hidden="true" className="community-star-icon" fill="currentColor" />
+        </a>
+        <div className="community-avatars">
+          {usernames.map((username) => (
+            <a
+              className="community-profile"
+              key={username}
+              href={`https://github.com/${username}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open @${username} on GitHub`}
+            >
+              <img className="community-avatar" src={`https://github.com/${username}.png?size=128`} alt="" loading="lazy" />
+              <span className="community-username" aria-hidden="true">@{username}</span>
+            </a>
           ))}
-        </span>
-      </a>
+        </div>
+      </div>
     </section>
   );
 }

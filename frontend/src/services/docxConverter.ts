@@ -19,7 +19,18 @@ export async function convertDocxToPdfBlob(
 
     // Convert DOCX binary to styled HTML string using mammoth
     const result = await mammoth.convertToHtml({ arrayBuffer });
-    const htmlBody = result.value;
+    const { default: DOMPurify } = await import("dompurify");
+    const sanitizer = DOMPurify();
+    sanitizer.addHook("uponSanitizeAttribute", (_node, data) => {
+      if (data.attrName === "src" && !/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(data.attrValue)) {
+        data.keepAttr = false;
+      }
+    });
+    const htmlBody = sanitizer.sanitize(result.value, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ["style", "link", "audio", "video", "source", "form"],
+      FORBID_ATTR: ["srcset", "style", "background", "poster"],
+    });
     if (onProgress) onProgress(60);
 
     const titleText = file.name.replace(/\.docx?$/i, "");
@@ -70,7 +81,7 @@ export async function convertDocxToPdfBlob(
         .docx-pdf-container pre { background: #0f172a; color: #f8fafc; padding: 14px; border-radius: 6px; overflow-x: auto; }
       </style>
       <div class="docx-pdf-container">
-        ${htmlBody || `<p style="color:#64748b;">${file.name}</p>`}
+        ${htmlBody || "<p>Empty document</p>"}
       </div>
     `;
 

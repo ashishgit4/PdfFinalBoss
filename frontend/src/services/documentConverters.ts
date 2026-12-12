@@ -261,7 +261,12 @@ export async function convertHtmlToPdfBlob(
   onProgress?: (progress: number) => void
 ): Promise<Blob> {
   if (onProgress) onProgress(20);
-  const htmlContent = await file.text();
+  const { default: DOMPurify } = await import("dompurify");
+  const source = await file.text();
+  const htmlContent = DOMPurify.sanitize(
+    /\.md$/i.test(file.name) ? await (await import("marked")).marked.parse(source) : source,
+    { USE_PROFILES: { html: true }, FORBID_TAGS: ["style", "link", "img", "video", "audio", "source", "picture", "form"], FORBID_ATTR: ["style", "src", "srcset", "background", "poster"] },
+  );
   if (onProgress) onProgress(50);
 
   const titleText = file.name.replace(/\.(html|htm|md)$/i, "");
@@ -288,6 +293,7 @@ export async function convertHtmlToPdfBlob(
         color: #0f172a;
       }
       .html-container img { max-width: 100%; height: auto; }
+      .html-container pre { white-space: pre-wrap; overflow-wrap: anywhere; }
       .html-container table { width: 100%; border-collapse: collapse; }
       .html-container th, .html-container td { border: 1px solid #cbd5e1; padding: 6px 10px; }
     </style>

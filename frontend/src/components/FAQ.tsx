@@ -14,23 +14,23 @@ export function FAQ() {
     },
     {
       q: "Is my file secure?",
-      a: "Yes. All file streams utilize secure SSL/TLS connections during uploads and downloads. Processing occurs in completely isolated sandboxes, ensuring complete data privacy."
+      a: "Tools marked as browser processing keep files on your device. Server tools tell you before uploading."
     },
     {
       q: "Do you store my password?",
-      a: "No. The credentials you submit are solely used in memory during decryption and are never saved, logged, or recorded anywhere on the server disk."
+      a: "The server uses your password to protect or unlock the document. The optional classic vault stores saved passwords in your browser."
     },
     {
       q: "How does the Local Password Vault work?",
-      a: "When you lock a PDF, you can choose to save the password to your local vault. We encrypt and save this password directly in your browser's localStorage mapped to the file's unique hash. If you upload the same PDF again, your browser automatically retrieves the password and unlocks it for you. Your passwords never leave your device."
+      a: "The classic tool can save a password in browser storage and offer it again for the same PDF. Saved passwords are readable by anyone with access to that browser profile."
     },
     {
       q: "Is this free?",
-      a: "Yes, it is 100% free. There are no subscriptions, email constraints, limits, or hidden fees. We do not insert custom watermarks on output files."
+      a: "Yes. The tools are free to use without an account or a subscription."
     },
     {
       q: "How long are files stored?",
-      a: "All document assets are automatically wiped from our cache arrays exactly 24 hours after execution finishes."
+      a: "Browser tools process files locally. The server removes temporary uploads and results within 24 hours."
     },
     {
       q: "Can I unlock any PDF?",

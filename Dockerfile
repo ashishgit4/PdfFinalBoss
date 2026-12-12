@@ -3,6 +3,8 @@ FROM node:20-bookworm
 # Install document conversion tools and fonts used by LibreOffice.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     qpdf \
+    ocrmypdf \
+    tesseract-ocr-eng \
     fontconfig \
     fonts-liberation \
     fonts-crosextra-carlito \
@@ -19,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 # Copy package files
+COPY package.json ./
 COPY backend/package*.json ./backend/
 WORKDIR /app/backend
 

@@ -80,7 +80,8 @@ export function uploadPDF(
  */
 export function convertFileToPDF(
   file: File,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  operation?: string,
 ): Promise<ConvertResponse> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -133,6 +134,7 @@ export function convertFileToPDF(
 
     const formData = new FormData();
     formData.append("file", file);
+    if (operation) formData.append("operation", operation);
 
     xhr.send(formData);
   });
