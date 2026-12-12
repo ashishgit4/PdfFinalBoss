@@ -984,8 +984,9 @@
       transition: transform 0.2s ease;
     }
 
-    .community-strip-inner:hover .community-avatar {
+    .community-avatar:hover {
       transform: translateY(-3px);
+      z-index: 1;
     }
 
     /* Footer */
