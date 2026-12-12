@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
@@ -8,6 +8,16 @@ import { Home } from "@/pages/Home";
 const BuyMeCoffeePage = lazy(() => import("@/pages/BuyMeCoffeePage"));
 
 export function App() {
+  useEffect(() => {
+    const update = () => document.documentElement.toggleAttribute("data-page-hidden", document.hidden);
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      document.documentElement.removeAttribute("data-page-hidden");
+    };
+  }, []);
+
   return (
     <ErrorBoundary>
       <ThemeProvider defaultTheme="system" storageKey="theme">

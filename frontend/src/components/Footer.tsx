@@ -20,6 +20,10 @@ export function Footer() {
                         <strong>v{version}</strong>
                         <span className="version-current">Current</span>
                       </div>
+                      <p className="version-description">Black theme, animated grid, interactive footer waves and refined tool cards.</p>
+                    </section>
+                    <section className="version-release">
+                      <div className="version-release-heading"><strong>v1.4.0</strong></div>
                       <p className="version-description">Searchable PDF toolkit, browser conversions and editing, plus optional Office conversion on the server.</p>
                     </section>
                     <section className="version-release">

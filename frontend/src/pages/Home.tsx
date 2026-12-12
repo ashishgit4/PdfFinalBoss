@@ -5,6 +5,7 @@ import { CommunityStrip } from "@/components/CommunityStrip";
 import { ToolDirectory } from "@/components/ToolDirectory";
 import { IdeaFeedback } from "@/components/IdeaFeedback";
 import { FAQ } from "@/components/FAQ";
+import { FooterWaves } from "@/components/FooterWaves";
 
 const UploadCard = lazy(() => import("@/components/UploadCard").then(module => ({default:module.UploadCard})));
 
@@ -12,7 +13,7 @@ export function Home() {
   const [theme, setTheme] = useState<"day" | "night">("night");
   const [classic, setClassic] = useState(false);
   return (
-    <div className={`content-wrapper pdf-workspace theme-${theme}`}>
+    <div className={`content-wrapper site-grid pdf-workspace theme-${theme}`}>
       <Navbar theme={theme} onToggleTheme={() => setTheme(current => current==="day" ? "night" : "day")} />
       <main>
         <header id="features" className="workspace-hero container">
@@ -29,10 +30,13 @@ export function Home() {
           </details>
         </div>
         <FAQ />
-        <IdeaFeedback />
       </main>
-      <CommunityStrip />
-      <Footer />
+      <div className="workspace-end">
+        <FooterWaves theme={theme} />
+        <IdeaFeedback />
+        <CommunityStrip />
+        <Footer />
+      </div>
     </div>
   );
 }
