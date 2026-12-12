@@ -2,9 +2,10 @@ interface LoadingStateProps {
   progress?: number;
   label: string;
   fileName?: string;
+  onCancel?: () => void;
 }
 
-export function LoadingState({ progress, label, fileName }: LoadingStateProps) {
+export function LoadingState({ progress, label, fileName, onCancel }: LoadingStateProps) {
   const isUploading = progress !== undefined;
 
   return (
@@ -54,6 +55,7 @@ export function LoadingState({ progress, label, fileName }: LoadingStateProps) {
           <p className="processing-reminder">Keep this tab open while your document is processing.</p>
         </>
       )}
+      {onCancel && <button className="workspace-cancel" type="button" onClick={onCancel}>Cancel</button>}
     </div>
   );
 }

@@ -1,7 +1,3 @@
-import html2pdf from "html2pdf.js";
-import { PDFDocument } from "pdf-lib";
-export { convertDocxToPdfBlob } from "./docxConverter";
-export { convertPptxToPdfBlob } from "./pptxConverter";
 
 function escapeHtml(str: string): string {
   return str
@@ -163,6 +159,7 @@ export async function convertCsvToPdfBlob(
       pagebreak: { mode: ["avoid-all", "css", "legacy"] }
     };
 
+    const {default: html2pdf} = await import("html2pdf.js");
     const pdfBlob: Blob = await html2pdf().from(element).set(opt).outputPdf("blob");
     if (onProgress) onProgress(100);
     return pdfBlob;
@@ -243,6 +240,7 @@ export async function convertTxtToPdfBlob(
       pagebreak: { mode: ["avoid-all", "css", "legacy"] }
     };
 
+    const {default: html2pdf} = await import("html2pdf.js");
     const pdfBlob: Blob = await html2pdf().from(element).set(opt).outputPdf("blob");
     if (onProgress) onProgress(100);
     return pdfBlob;
@@ -316,6 +314,7 @@ export async function convertHtmlToPdfBlob(
       pagebreak: { mode: ["avoid-all", "css", "legacy"] }
     };
 
+    const {default: html2pdf} = await import("html2pdf.js");
     const pdfBlob: Blob = await html2pdf().from(element).set(opt).outputPdf("blob");
     if (onProgress) onProgress(100);
     return pdfBlob;
@@ -337,6 +336,7 @@ export async function convertImageToPdfBlob(
   const arrayBuffer = await file.arrayBuffer();
   if (onProgress) onProgress(50);
 
+  const {PDFDocument} = await import("pdf-lib");
   const pdfDoc = await PDFDocument.create();
   const ext = file.name.toLowerCase();
 

@@ -1,9 +1,16 @@
-import { PDFDocument, PDFName, PDFRef, StandardFonts, degrees, rgb, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from "pdf-lib";
-import JSZip from "jszip";
+import { ParseSpeeds, PDFDocument, PDFName, PDFRef, StandardFonts, degrees, rgb, PDFTextField, PDFCheckBox, PDFDropdown, PDFRadioGroup, PDFOptionList } from "pdf-lib";
 
-const pdfBlob = (bytes: Uint8Array) => new Blob([new Uint8Array(bytes)],{type:"application/pdf"});
-const load = async (file:File) => PDFDocument.load(await file.arrayBuffer(),{updateMetadata:false});
+const pdfBlob = (bytes: Uint8Array) => new Blob([
+  bytes.buffer instanceof ArrayBuffer ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes),
+],{type:"application/pdf"});
+const inWorker = typeof document === "undefined";
+const load = async (file:File) => PDFDocument.load(await file.arrayBuffer(),{
+  updateMetadata:false,
+  parseSpeed: inWorker ? ParseSpeeds.Fastest : ParseSpeeds.Slow,
+});
+const save = (doc:PDFDocument) => doc.save({ objectsPerTick: inWorker ? Infinity : 50 });
 const sizes: Record<string,[number,number]> = {A4:[595.28,841.89],A3:[841.89,1190.55],LETTER:[612,792]};
+const inspectedForms = new WeakMap<File, PDFDocument>();
 
 function pageList(value: string, total: number, optional = false) {
   if (!value?.trim() && optional) return Array.from({length:total},(_,i)=>i);
@@ -27,13 +34,17 @@ async function take(source:PDFDocument, indices:number[]) {
 }
 
 export async function formFields(file:File) {
-  return (await load(file)).getForm().getFields().map(field=>field.getName());
+  const doc = await load(file);
+  const names = doc.getForm().getFields().map(field=>field.getName());
+  inspectedForms.set(file, doc);
+  return names;
 }
 
-export async function editPdf(id:string, files:File[], values:Record<string,string>, progress:(n:number)=>void) {
+export async function editPdf(id:string, files:File[], values:Record<string,string>, progress:(n:number)=>void, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const result = (blob:Blob,ext="pdf") => ({blob,ext});
-  if (id === "tables") return (await import("./pdfExport")).exportPdf(files[0],"csv",progress);
-  if (id === "images") return (await import("./pdfExport")).extractImages(files[0],progress);
+  if (id === "tables") return (await import("./pdfExport")).exportPdf(files[0],"csv",progress,{ signal });
+  if (id === "images") return (await import("./pdfExport")).extractImages(files[0],progress,signal);
   if (["blank","links","compare","compress","target","grayscale","redact"].includes(id)) {
     const {withPdf, render, readRows, canvasBlob} = await import("./pdfExport");
     return withPdf(files[0],async pdf => {
@@ -52,8 +63,7 @@ export async function editPdf(id:string, files:File[], values:Record<string,stri
           for (let i=1;i<=source.numPages;i++) pages.push((await readRows(source,i)).map(row=>row.join(" ")).join("\n"));
           return pages;
         };
-        const before = await text(pdf);
-        const after = await withPdf(files[1],text);
+        const [before,after] = await Promise.all([text(pdf), withPdf(files[1],text,signal)]);
         if (![...before,...after].some(Boolean)) throw new Error("Neither PDF has selectable text to compare.");
         const changes = Array.from({length:Math.max(before.length,after.length)},(_,i)=>i).filter(i=>before[i]!==after[i]);
         const report = changes.map(i=>"Page "+(i+1)+"\nBefore:\n"+(before[i] ?? "(no page)")+"\nAfter:\n"+(after[i] ?? "(no page)")).join("\n\n");
@@ -121,10 +131,12 @@ export async function editPdf(id:string, files:File[], values:Record<string,stri
       const blob = await rasterize(quality,1.5);
       if (id === "compress" && blob.size>=files[0].size) throw new Error("Compression did not reduce this file. Try a lower quality.");
       return result(blob);
-    });
+    },signal);
   }
 
-  let doc = await load(files[0]);
+  const inspected = id === "fill" ? inspectedForms.get(files[0]) : undefined;
+  if (inspected) inspectedForms.delete(files[0]);
+  let doc = inspected ?? await load(files[0]);
   const indices = doc.getPageIndices();
   const selected = pageList(values.pages,indices.length,!["organize","remove","extract","replace","duplicate"].includes(id));
   if (id === "merge") {
@@ -133,9 +145,10 @@ export async function editPdf(id:string, files:File[], values:Record<string,stri
       for (const page of await doc.copyPages(added,added.getPageIndices())) doc.addPage(page);
     }
   } else if (id === "split") {
+    const {default: JSZip} = await import("jszip");
     const zip = new JSZip();
     for (const index of indices) {
-      zip.file("page-"+(index+1)+".pdf",await (await take(doc,[index])).save());
+      zip.file("page-"+(index+1)+".pdf",await save(await take(doc,[index])));
       progress((index+1)/indices.length);
     }
     return result(await zip.generateAsync({type:"blob",mimeType:"application/zip"}),"zip");
@@ -211,7 +224,10 @@ export async function editPdf(id:string, files:File[], values:Record<string,stri
     const {default: QRCode} = await import("qrcode");
     const canvas = document.createElement("canvas");
     await QRCode.toCanvas(canvas,content,{scale:5,errorCorrectionLevel:"M"});
-    const image = await doc.embedPng(canvas.toDataURL("image/png"));
+    const png = await new Promise<Blob>((resolve,reject) =>
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Could not encode QR code.")), "image/png"),
+    );
+    const image = await doc.embedPng(await png.arrayBuffer());
     for (const index of selected) {
       const page = doc.getPage(index);
       const {x,y,width,height} = page.getCropBox();
@@ -249,5 +265,5 @@ export async function editPdf(id:string, files:File[], values:Record<string,stri
       }
     }
   }
-  return result(pdfBlob(await doc.save()));
+  return result(pdfBlob(await save(doc)));
 }

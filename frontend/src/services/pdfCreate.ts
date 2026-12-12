@@ -1,10 +1,9 @@
-import { PDFDocument } from "pdf-lib";
+import { canvasBlob } from "./canvasBlob";
 
 async function imageFrames(file: File): Promise<Blob[]> {
   const ext = file.name.split(".").pop()?.toLowerCase();
   if (ext === "png" || ext === "jpeg" || ext === "jpg") return [file];
   if (ext === "heic" || ext === "heif") return [(await (await import("heic-to/csp")).heicTo({blob:file,type:"image/png"}))];
-  const {canvasBlob} = await import("./pdfExport");
   const canvas = document.createElement("canvas");
   if (ext === "tif" || ext === "tiff") {
     const UTIF = (await import("utif")).default;
@@ -42,11 +41,15 @@ async function imageFrames(file: File): Promise<Blob[]> {
   }
 }
 
-export async function createPdf(files: File[], format: string, progress: (n:number)=>void) {
+export async function createPdf(files: File[], format: string, progress: (n:number)=>void, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (["jpg","png","webp","svg","tiff","bmp","heic","images"].includes(format)) {
+    const {PDFDocument} = await import("pdf-lib");
     const pdf = await PDFDocument.create();
     for (const [index,file] of files.entries()) {
+      signal?.throwIfAborted();
       for (const frame of await imageFrames(file)) {
+        signal?.throwIfAborted();
         const bytes = await frame.arrayBuffer();
         const image = /\.jpe?g$/i.test(file.name) ? await pdf.embedJpg(bytes) : await pdf.embedPng(bytes);
         const page = pdf.addPage(image.width > image.height ? [842,595] : [595,842]);
@@ -56,11 +59,12 @@ export async function createPdf(files: File[], format: string, progress: (n:numb
       }
       progress((index+1)/files.length);
     }
-    return new Blob([new Uint8Array(await pdf.save())],{type:"application/pdf"});
+    const bytes = await pdf.save();
+    return new Blob([bytes.buffer instanceof ArrayBuffer ? new Uint8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength) : new Uint8Array(bytes)],{type:"application/pdf"});
   }
   const file = files[0];
   const conversion = await import("./documentConverters");
-  if (format === "csv") return conversion.convertCsvToPdfBlob(file,n=>progress(n/100));
+  if (format === "csv") return conversion.convertCsvToPdfBlob(file);
   let html = "";
   const escape = (s:string) => s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
   if (format === "epub") {
@@ -91,5 +95,6 @@ export async function createPdf(files: File[], format: string, progress: (n:numb
     else if (format === "md") html = await (await import("marked")).marked.parse(content);
     else html = '<pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+escape(content)+'</pre>';
   }
-  return conversion.convertHtmlToPdfBlob(new File([html],file.name+".html"),n=>progress(n/100));
+  signal?.throwIfAborted();
+  return conversion.convertHtmlToPdfBlob(new File([html],file.name+".html"));
 }

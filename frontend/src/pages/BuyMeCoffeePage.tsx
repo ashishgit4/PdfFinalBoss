@@ -26,7 +26,6 @@ export function BuyMeCoffeePage() {
   return (
     <div 
       className="site-grid min-h-screen w-full bg-black text-[#F5F5F5] flex flex-col items-center justify-between relative overflow-x-hidden selection:bg-white/10 selection:text-white"
-      style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif' }}
     >
       <GridSpotlight />
       

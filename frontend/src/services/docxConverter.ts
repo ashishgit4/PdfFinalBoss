@@ -1,11 +1,9 @@
 import mammoth from "mammoth";
 import html2pdf from "html2pdf.js";
-import { convertFileToPDF, downloadConvertedPDF } from "./api";
 
 /**
  * Converts a Word document (.docx) directly to PDF in browser using Mammoth.js + html2pdf.js,
  * with zero server dependencies required.
- * Falls back to server API if client conversion encounters issues, or vice-versa.
  */
 export async function convertDocxToPdfBlob(
   file: File,
@@ -108,17 +106,6 @@ export async function convertDocxToPdfBlob(
       }
     }
   } catch (clientErr) {
-    console.warn("Client-side DOCX conversion warning, attempting server API fallback:", clientErr);
-    
-    // Fallback: server API conversion
-    if (onProgress) onProgress(40);
-    const response = await convertFileToPDF(file, (p) => {
-      if (onProgress) onProgress(40 + Math.round(p * 0.4));
-    });
-
-    if (onProgress) onProgress(85);
-    const pdfBlob = await downloadConvertedPDF(response.id);
-    if (onProgress) onProgress(100);
-    return pdfBlob;
+    throw new Error("Could not convert this DOCX in the browser.", { cause: clientErr });
   }
 }

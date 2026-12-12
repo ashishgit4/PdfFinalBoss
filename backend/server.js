@@ -10,6 +10,7 @@ import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 import { execFile } from 'child_process';
 import util from 'util';
+import { pipeline } from 'node:stream/promises';
 import fs from 'fs';
 import dotenv from 'dotenv';
 import { PDFDocument } from 'pdf-lib';
@@ -234,11 +235,102 @@ try {
   console.error('Error clearing uploads directory:', err);
 }
 
-const upload = multer({ 
-  dest: uploadsDir,
+const diskUpload = {
+  _handleFile(req, file, callback) {
+    const filename = uuidv4();
+    const destination = path.join(uploadsDir, filename);
+    const stream = fs.createWriteStream(destination, { flags: 'wx' });
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    let sourceFailed = false;
+    const onSourceError = () => { sourceFailed = true; };
+    file.stream.once('error', onSourceError);
+    req.once('aborted', abort);
+    if (req.aborted) abort();
+    pipeline(file.stream, stream, { signal: controller.signal }).then(
+      () => callback(null, { destination: uploadsDir, filename, path: destination, size: stream.bytesWritten }),
+      async error => {
+        await fs.promises.unlink(destination).catch(() => {});
+        // Multer accounts for errors emitted by its own input stream.
+        if (!sourceFailed) callback(error);
+      },
+    ).finally(() => {
+      req.removeListener('aborted', abort);
+      file.stream.removeListener('error', onSourceError);
+    });
+  },
+  _removeFile(req, file, callback) {
+    fs.unlink(file.path, callback);
+  },
+};
+const upload = multer({
+  storage: diskUpload,
   limits: { fileSize: 100 * 1024 * 1024 } // Strict 100MB file limit
 });
 const filesDb = new Map(); // fileId -> { path, originalname, uploadTime, encrypted, pdfHash }
+
+function abortOnDisconnect(res) {
+  const controller = new AbortController();
+  res.once('close', () => {
+    if (!res.writableFinished) controller.abort();
+  });
+  return controller.signal;
+}
+
+async function sendPdf(res, filePath, name, signal, started) {
+  const { size } = await fs.promises.stat(filePath);
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Length': String(size),
+    'Content-Disposition': `attachment; filename="${sanitizeFilename(name)}"`,
+    'Cache-Control': 'no-store, no-transform',
+    'Server-Timing': `pdf;dur=${(performance.now() - started).toFixed(1)}`,
+  });
+  await pipeline(fs.createReadStream(filePath), res, { signal });
+}
+
+app.post('/api/process-pdf', uploadLimiter, upload.single('file'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No PDF uploaded.' });
+  const started = performance.now();
+  const signal = abortOnDisconnect(res);
+  const input = req.file.path;
+  const output = input + '.result';
+  const { operation, password, hint, saveToVault } = req.body;
+  try {
+    if (!['protect', 'unlock'].includes(operation) || typeof password !== 'string' ||
+        (operation === 'protect' && !password) || password.includes('\0')) {
+      return res.status(400).json({ error: 'Choose a PDF operation and enter a valid password.' });
+    }
+    const handle = await fs.promises.open(input, 'r');
+    const header = Buffer.alloc(5);
+    try { await handle.read(header, 0, 5, 0); } finally { await handle.close(); }
+    if (header.toString('ascii') !== '%PDF-') {
+      return res.status(400).json({ error: 'Choose a valid PDF file.' });
+    }
+    const args = operation === 'protect'
+      ? ['--encrypt', password, uuidv4(), '256']
+      : ['--decrypt', '--password=' + password];
+    await execFilePromise(qpdfPath, ['--stream-data=preserve', ...args, '--', input, output], { signal, timeout: 90000 });
+    if (operation === 'protect' && saveToVault === 'true') {
+      res.set('X-PDF-Hash', await getFileHashStream(output));
+    }
+    if (operation === 'protect' && typeof hint === 'string' && hint) {
+      res.set('X-PDF-Hint', encodeURIComponent(hint));
+    }
+    res.set('Access-Control-Expose-Headers', 'X-PDF-Hash, X-PDF-Hint, Server-Timing');
+    const suffix = operation === 'protect' ? '_locked.pdf' : '_unlocked.pdf';
+    await sendPdf(res, output, req.file.originalname.replace(/\.pdf$/i, '') + suffix, signal, started);
+  } catch (error) {
+    if (!signal.aborted && !res.headersSent) {
+      const badPassword = operation === 'unlock' && /invalid password/i.test(error.stderr || '');
+      res.status(badPassword ? 401 : 500).json({
+        error: badPassword ? 'Incorrect PDF password.' : 'Could not process this PDF.',
+      });
+    }
+  } finally {
+    await Promise.allSettled([fs.promises.unlink(input), fs.promises.unlink(output)]);
+  }
+});
 
 // ---------------------------------
 // 3. CORE UPLOAD & PROCESSING ENDPOINTS
@@ -253,6 +345,7 @@ app.post('/api/upload', uploadLimiter, upload.single('file'), async (req, res) =
   const fileId = uuidv4();
   const filePath = req.file.path;
   const originalName = req.file.originalname;
+  const signal = abortOnDisconnect(res);
 
   try {
     // Ultra-fast 5-byte header check (does not load 100MB into memory)
@@ -271,7 +364,7 @@ app.post('/api/upload', uploadLimiter, upload.single('file'), async (req, res) =
       (async () => {
         try {
           // Inspect encryption while the hash stream reads the same file.
-          const { stdout } = await execFilePromise(qpdfPath, ['--show-encryption', '--', filePath]);
+          const { stdout } = await execFilePromise(qpdfPath, ['--show-encryption', '--', filePath], {signal,timeout:30000});
           return !stdout.includes('File is not encrypted');
         } catch (err) {
           const isEncrypted = err.code === 3 || err.message.includes('password') || err.message.includes('encrypted');
@@ -291,7 +384,7 @@ app.post('/api/upload', uploadLimiter, upload.single('file'), async (req, res) =
       const tempDecryptedPath = filePath + '.decrypted';
       try {
         // Try decrypting with empty password (works for restricted/owner-password-only PDFs)
-        await execFilePromise(qpdfPath, ['--decrypt', '--password=', '--', filePath, tempDecryptedPath]);
+        await execFilePromise(qpdfPath, ['--decrypt', '--password=', '--', filePath, tempDecryptedPath], {signal,timeout:90000});
         fs.renameSync(tempDecryptedPath, filePath);
         actuallyLocked = false;
         autoDecrypted = true;
@@ -304,6 +397,7 @@ app.post('/api/upload', uploadLimiter, upload.single('file'), async (req, res) =
       }
     }
 
+    signal.throwIfAborted();
     filesDb.set(fileId, {
       path: filePath,
       originalname: originalName,
@@ -319,11 +413,11 @@ app.post('/api/upload', uploadLimiter, upload.single('file'), async (req, res) =
       pdfHash: fileHash
     });
   } catch (err) {
-    console.error('Error processing uploaded file:', err);
+    if (!signal.aborted) console.error('Error processing uploaded file:', err.message);
     if (fs.existsSync(filePath)) {
       try { fs.unlinkSync(filePath); } catch (e) {}
     }
-    res.status(500).json({ error: 'Failed to parse file metrics.' });
+    if (!signal.aborted) res.status(500).json({ error: 'Failed to parse file metrics.' });
   }
 });
 
@@ -340,8 +434,10 @@ app.post('/api/unlock', async (req, res) => {
     return res.status(404).json({ error: 'Document expired or not found. Please upload again.' });
   }
 
-  let decryptPass = password || '';
-  const tempOutputPath = fileMeta.path + '.unlocked';
+  const decryptPass = typeof password === 'string' ? password : '';
+  const tempOutputPath = fileMeta.path + '.' + uuidv4() + '.unlocked';
+  const signal = abortOnDisconnect(res);
+  const started = performance.now();
 
   try {
     const encrypted = fileMeta.encrypted;
@@ -354,32 +450,16 @@ app.post('/api/unlock', async (req, res) => {
         '--',
         fileMeta.path,
         tempOutputPath
-      ]);
-    } else {
-      // Copy directly
-      fs.copyFileSync(fileMeta.path, tempOutputPath);
+      ], { signal, timeout: 90000 });
     }
 
     // Stream binary PDF directly to browser (0ms RAM buffer wait)
-    const safeBaseName = sanitizeFilename(fileMeta.originalname.replace(/\.pdf$/i, ''));
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeBaseName}_unlocked.pdf"`);
-    
-    const readStream = fs.createReadStream(tempOutputPath);
-    readStream.pipe(res);
-    readStream.on('end', () => {
-      try { fs.unlinkSync(tempOutputPath); } catch (e) {}
-    });
-    readStream.on('error', () => {
-      try { fs.unlinkSync(tempOutputPath); } catch (e) {}
-    });
+    const safeBaseName = fileMeta.originalname.replace(/\.pdf$/i, '');
+    await sendPdf(res, encrypted ? tempOutputPath : fileMeta.path, safeBaseName + '_unlocked.pdf', signal, started);
   } catch (err) {
-    console.error('PDF decryption error:', err);
-    if (fs.existsSync(tempOutputPath)) {
-      try { fs.unlinkSync(tempOutputPath); } catch (e) {}
-    }
-    
-    res.status(401).json({ error: 'Incorrect password' });
+    if (!signal.aborted && !res.headersSent) res.status(401).json({ error: 'Incorrect password' });
+  } finally {
+    await fs.promises.unlink(tempOutputPath).catch(() => {});
   }
 });
 
@@ -455,10 +535,13 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
   }
 
   const fileId = uuidv4();
+  const started = performance.now();
+  const signal = abortOnDisconnect(res);
   const rawInputPath = req.file.path;
   const originalName = req.file.originalname;
   const ext = path.extname(originalName).toLowerCase();
   const operation = req.body.operation;
+  const binary = req.body.delivery === 'binary';
 
   if (!ALLOWED_CONVERT_EXTENSIONS.includes(ext) ||
       (ext === '.pdf' && !['repair', 'ocr', 'pdfa'].includes(operation))) {
@@ -484,16 +567,16 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
         ? ['--output-type', 'pdfa-2', '--tesseract-timeout', '0']
         : ['--output-type', 'pdf', '-l', 'eng'];
       try {
-        await execFilePromise('ocrmypdf', ['--skip-text', '--jobs', '1', '--optimize', '0', ...ocrArgs, path.resolve(inputFilePath), path.resolve(outputPdfPath)], {timeout: 300000});
-        await execFilePromise(qpdfPath, ['--check', '--', outputPdfPath], {timeout: 30000});
+        await execFilePromise('ocrmypdf', ['--skip-text', '--jobs', '1', '--optimize', '0', ...ocrArgs, path.resolve(inputFilePath), path.resolve(outputPdfPath)], {timeout: 300000, signal});
+        await execFilePromise(qpdfPath, ['--check', '--', outputPdfPath], {timeout: 30000, signal});
       } catch (error) {
         if (error.code === 'ENOENT') throw new Error('Install OCRmyPDF on the conversion server to use this tool.');
         throw new Error(operation === 'pdfa' ? 'This document could not be converted to PDF/A-2b.' : 'OCR could not complete for this document.');
       }
     } else if (ext === '.pdf') {
       try {
-        await execFilePromise(qpdfPath, ['--warning-exit-0', '--', inputFilePath, outputPdfPath], {timeout: 90000});
-        await execFilePromise(qpdfPath, ['--check', '--', outputPdfPath], {timeout: 30000});
+        await execFilePromise(qpdfPath, ['--warning-exit-0', '--', inputFilePath, outputPdfPath], {timeout: 90000, signal});
+        await execFilePromise(qpdfPath, ['--check', '--', outputPdfPath], {timeout: 30000, signal});
       } catch {
         throw new Error('This PDF could not be repaired. Unlock encrypted PDFs first.');
       }
@@ -503,7 +586,7 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
       try {
         await convertTextToPDF(inputFilePath, outputPdfPath);
       } catch (txtErr) {
-        await execFilePromise(sofficePath, ['--headless', '--convert-to', 'pdf', '--outdir', uploadsDir, '--', inputFilePath]);
+        await execFilePromise(sofficePath, ['--headless', '--convert-to', 'pdf', '--outdir', uploadsDir, '--', inputFilePath], {timeout: 90000, signal});
         const baseNameNoExt = path.basename(inputFilePath, path.extname(inputFilePath));
         const generatedPdf = path.join(uploadsDir, `${baseNameNoExt}.pdf`);
         if (fs.existsSync(generatedPdf) && generatedPdf !== outputPdfPath) {
@@ -540,6 +623,7 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
         await execFilePromise(sofficePath, sofficeArgs, {
           cwd: absOutputDir,
           timeout: 90000,
+          signal,
           maxBuffer: 25 * 1024 * 1024
         });
         
@@ -562,7 +646,7 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
           try { fs.unlinkSync(fileToConvertPath); } catch (e) {}
         }
         
-        if (!operation && (ext === '.docx' || ext === '.doc')) {
+        if (!signal.aborted && !operation && (ext === '.docx' || ext === '.doc')) {
           console.log('Local LibreOffice process unavailable. Invoking high-fidelity remote DOCX rendering service...');
           await convertDocxViaRemoteService(inputFilePath, outputPdfPath);
         } else {
@@ -587,8 +671,17 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
       try { fs.unlinkSync(rawInputPath); } catch (e) {}
     }
 
-    const fileHash = await getFileHashStream(outputPdfPath);
     const convertedName = originalName.substring(0, originalName.lastIndexOf('.')) + '.pdf';
+    if (binary) {
+      res.set('Access-Control-Expose-Headers', 'Server-Timing');
+      try {
+        await sendPdf(res, outputPdfPath, convertedName, signal, started);
+      } finally {
+        await fs.promises.unlink(outputPdfPath).catch(() => {});
+      }
+      return;
+    }
+    const fileHash = await getFileHashStream(outputPdfPath);
 
     filesDb.set(fileId, {
       path: outputPdfPath,
@@ -605,7 +698,7 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
       pdfHash: fileHash
     });
   } catch (err) {
-    console.error('Error converting file to PDF:', err);
+    if (!signal.aborted) console.error('Error converting file to PDF:', err.message);
     if (fs.existsSync(inputFilePath)) {
       try { fs.unlinkSync(inputFilePath); } catch (e) {}
     }
@@ -615,7 +708,7 @@ app.post('/api/convert', uploadLimiter, upload.single('file'), async (req, res) 
     if (fs.existsSync(outputPdfPath)) {
       try { fs.unlinkSync(outputPdfPath); } catch (e) {}
     }
-    res.status(500).json({ error: err.message || 'Failed to convert file to PDF.' });
+    if (!signal.aborted && !res.headersSent) res.status(500).json({ error: err.message || 'Failed to convert file to PDF.' });
   }
 });
 
@@ -680,6 +773,8 @@ setInterval(() => {
 
 // Global error handling middleware for Express routes
 app.use((err, req, res, next) => {
+  if (req.aborted || res.destroyed) return;
+  if (res.headersSent) return next(err);
   console.error('Unhandled Route Error:', err.stack || err);
   res.status(500).json({ error: 'Internal Server Error' });
 });

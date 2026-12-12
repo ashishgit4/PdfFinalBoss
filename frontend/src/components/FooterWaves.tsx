@@ -67,7 +67,7 @@ export function FooterWaves({ theme }: { theme: "day" | "night" }) {
 
     let loadEngine: Promise<void> | undefined;
     function onPointerMove(event: PointerEvent) {
-      if (!visible || !motion.matches || event.pointerType !== "mouse") return;
+      if (!visible || !motion.matches || event.pointerType !== "mouse" || region!.closest(".site-grid")?.querySelector("[data-pdf-processing]")) return;
       const bounds = region!.getBoundingClientRect();
       destination = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
       if (!hovering && !cursor.strength) Object.assign(cursor, destination);

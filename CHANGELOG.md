@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.1
+
+- Uses Amazon Ember for the website interface.
+- Improves file picker, filename, status, and download alignment on phones.
+
+## 1.6.0
+
+- Streams server PDF results in the original request and skips redundant scans, copies, and compression where applicable.
+- Runs structural PDF edits in a browser worker and loads codecs on demand.
+- Runs protection, unlocking, and repair locally with qpdf WebAssembly, with a server option.
+- Adds upload and download progress, cancellation, and an early image preview for page exports.
+
 ## 1.5.0
 
 - Added a subtle animated grid and a pure black default theme.

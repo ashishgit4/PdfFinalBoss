@@ -2,6 +2,64 @@ import type { UploadResponse, ConvertResponse } from "../types";
 
 const API_URL = import.meta.env.VITE_API_URL || "https://pdffinalboss-1.onrender.com";
 
+export type JobProgress = { phase: "upload" | "process" | "download"; fraction?: number };
+
+export function requestPdf(
+  route: "process-pdf" | "convert",
+  file: File,
+  fields: Record<string, string>,
+  signal?: AbortSignal,
+  onProgress?: (progress: JobProgress) => void,
+): Promise<{ blob: Blob; hash: string | null; hint: string | null }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    if (signal?.aborted) { reject(signal.reason); return; }
+    xhr.open("POST", `${API_URL}/api/${route}`);
+    xhr.responseType = "blob";
+    const abort = () => xhr.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    xhr.onloadend = () => signal?.removeEventListener("abort", abort);
+    xhr.upload.onprogress = event => onProgress?.({
+      phase: "upload", fraction: event.lengthComputable ? event.loaded / event.total : undefined,
+    });
+    xhr.upload.onload = () => onProgress?.({ phase: "process" });
+    xhr.onprogress = event => onProgress?.({
+      phase: "download", fraction: event.lengthComputable ? event.loaded / event.total : undefined,
+    });
+    xhr.onabort = () => reject(signal?.reason ?? new DOMException("Cancelled", "AbortError"));
+    xhr.onerror = () => reject(new Error("Couldn't reach the PDF server. Please try again."));
+    xhr.onload = async () => {
+      const blob: Blob = xhr.response;
+      if (xhr.status >= 200 && xhr.status < 300 && blob.type.startsWith("application/pdf")) {
+        const hint = xhr.getResponseHeader("X-PDF-Hint");
+        resolve({ blob, hash: xhr.getResponseHeader("X-PDF-Hash"), hint: hint ? decodeURIComponent(hint) : null });
+        return;
+      }
+      const fallback = "The PDF server could not complete the request.";
+      let message = fallback;
+      try {
+        const data = JSON.parse(await blob.text());
+        if (route === "convert" && xhr.status >= 200 && xhr.status < 300 && typeof data.id === "string") {
+          onProgress?.({ phase: "download" });
+          try {
+            resolve({ blob: await downloadConvertedPDF(data.id, signal), hash: null, hint: null });
+          } catch (error) {
+            reject(error);
+          }
+          return;
+        }
+        message = data.error || data.message || fallback;
+      } catch { /* Hosting error responses may be HTML. */ }
+      reject(new Error(message));
+    };
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.append(name, value);
+    form.append("file", file);
+    onProgress?.({ phase: "upload" });
+    xhr.send(form);
+  });
+}
+
 /**
  * Pre-warms backend instance on initial page load to eliminate cold-start delay.
  */
@@ -18,13 +76,19 @@ export async function warmUpBackend(): Promise<void> {
  */
 export function uploadPDF(
   file: File,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
 ): Promise<UploadResponse> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    if (signal?.aborted) { reject(signal.reason); return; }
 
     // ✅ Works for both localhost and Render
     xhr.open("POST", `${API_URL}/api/upload`);
+    const abort = () => xhr.abort();
+    signal?.addEventListener("abort",abort,{once:true});
+    xhr.onloadend = () => signal?.removeEventListener("abort",abort);
+    xhr.onabort = () => reject(signal?.reason ?? new DOMException("Cancelled","AbortError"));
 
     // Track upload progress
     if (onProgress) {
@@ -143,9 +207,10 @@ export function convertFileToPDF(
 /**
  * Downloads a converted PDF file from the server by file ID.
  */
-export async function downloadConvertedPDF(id: string): Promise<Blob> {
+export async function downloadConvertedPDF(id: string, signal?: AbortSignal): Promise<Blob> {
   const response = await fetch(`${API_URL}/api/download-converted`, {
     method: "POST",
+    signal,
     headers: {
       "Content-Type": "application/json",
     },
@@ -174,10 +239,12 @@ export async function downloadConvertedPDF(id: string): Promise<Blob> {
  */
 export async function unlockPDF(
   id: string,
-  password: string
+  password: string,
+  signal?: AbortSignal,
 ): Promise<Blob> {
   const response = await fetch(`${API_URL}/api/unlock`, {
     method: "POST",
+    signal,
     headers: {
       "Content-Type": "application/json",
     },

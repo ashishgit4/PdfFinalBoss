@@ -1,15 +1,9 @@
 import { useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
-import { uploadPDF, unlockPDF, lockPDF, convertFileToPDF, downloadConvertedPDF } from "@/services/api";
-import { 
-  convertDocxToPdfBlob,
-  convertPptxToPdfBlob,
-  convertCsvToPdfBlob,
-  convertTxtToPdfBlob,
-  convertHtmlToPdfBlob,
-  convertImageToPdfBlob
-} from "@/services/documentConverters";
+import { uploadPDF, unlockPDF, requestPdf } from "@/services/api";
+import type { JobProgress } from "@/services/api";
+import { localPdfBlob, runLocalQpdf, supportsLocalQpdf } from "@/services/localQpdf";
 import type { UnlockFlowState } from "@/types";
 import { LoadingState } from "@/components/LoadingState";
 import { SuccessState } from "@/components/SuccessState";
@@ -25,7 +19,7 @@ export function UploadCard() {
   // Flow State
   const [file, setFile] = useState<File | null>(null);
   const [flowState, setFlowState] = useState<UnlockFlowState>("idle");
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [transfer, setTransfer] = useState<JobProgress>({ phase: "process" });
   const [fileId, setFileId] = useState<string | null>(null);
   const [unlockedBlob, setUnlockedBlob] = useState<Blob | null>(null);
   const [convertedFileName, setConvertedFileName] = useState<string>("");
@@ -43,6 +37,8 @@ export function UploadCard() {
   const [showLockPassword, setShowLockPassword] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const job = useRef<AbortController | null>(null);
+  useEffect(() => () => job.current?.abort(), []);
   const isProcessing =
     flowState === "uploading" ||
     flowState === "converting" ||
@@ -134,6 +130,7 @@ export function UploadCard() {
   };
 
   const handleFile = (selectedFile: File) => {
+    if (job.current) return;
     const fileName = selectedFile.name.toLowerCase();
     const ext = "." + fileName.split(".").pop();
 
@@ -157,193 +154,163 @@ export function UploadCard() {
     }
 
     setFile(selectedFile);
+    if (mode === "lock") {
+      setFlowState("lock_config");
+      return;
+    }
     startUpload(selectedFile);
   };
 
-  const startUpload = async (fileToUpload: File) => {
-    if (mode === "convert") {
-      setFlowState("converting");
-      setUploadProgress(0);
 
-      const ext = fileToUpload.name.toLowerCase();
+  function startJob() {
+    const controller = new AbortController();
+    job.current = controller;
+    const report = (event: JobProgress) => {
+      if (!controller.signal.aborted) setTransfer(event);
+    };
+    report({ phase: "process" });
+    return { signal: controller.signal, report, finish: () => {
+      if (job.current === controller) job.current = null;
+    } };
+  }
 
-      // Keep lightweight formats on the client; Word and PowerPoint use the server first.
-      try {
-        let blob: Blob | null = null;
-        let extPattern = /\.[^.]+$/;
-
-        if (ext.endsWith(".csv")) {
-          blob = await convertCsvToPdfBlob(fileToUpload, (p) => setUploadProgress(p));
-          extPattern = /\.csv$/i;
-        } else if (ext.endsWith(".txt") || ext.endsWith(".text") || ext.endsWith(".log")) {
-          blob = await convertTxtToPdfBlob(fileToUpload, (p) => setUploadProgress(p));
-          extPattern = /\.(txt|text|log)$/i;
-        } else if (ext.endsWith(".html") || ext.endsWith(".htm") || ext.endsWith(".md")) {
-          blob = await convertHtmlToPdfBlob(fileToUpload, (p) => setUploadProgress(p));
-          extPattern = /\.(html|htm|md)$/i;
-        } else if (ext.endsWith(".jpg") || ext.endsWith(".jpeg") || ext.endsWith(".png")) {
-          blob = await convertImageToPdfBlob(fileToUpload, (p) => setUploadProgress(p));
-          extPattern = /\.(jpg|jpeg|png)$/i;
+  const startUpload = async (selected: File) => {
+    const { signal, report, finish } = startJob();
+    setFlowState(mode === "convert" ? "converting" : "uploading");
+    try {
+      if (mode === "convert") {
+        const ext = selected.name.toLowerCase().split(".").pop() ?? "";
+        let blob: Blob | undefined;
+        if (["csv","txt","html","htm","md","jpg","jpeg","png"].includes(ext)) {
+          try {
+            const converters = await import("@/services/documentConverters");
+            if (ext === "csv") blob = await converters.convertCsvToPdfBlob(selected);
+            else if (ext === "txt") blob = await converters.convertTxtToPdfBlob(selected);
+            else if (["html","htm","md"].includes(ext)) blob = await converters.convertHtmlToPdfBlob(selected);
+            else blob = await converters.convertImageToPdfBlob(selected);
+          } catch { signal.throwIfAborted(); }
         }
-
-        if (blob) {
-          setUploadProgress(100);
-          const targetName = fileToUpload.name.replace(extPattern, "") + ".pdf";
-          setConvertedFileName(targetName);
-          setUnlockedBlob(blob);
-          setFlowState("success");
-          toast.success("Document converted to PDF successfully!");
-          return;
+        if (!blob) {
+          try {
+            blob = (await requestPdf("convert", selected, { delivery: "binary" }, signal, report)).blob;
+          } catch (error) {
+            signal.throwIfAborted();
+            report({ phase: "process" });
+            if (ext === "docx") blob = await (await import("@/services/docxConverter")).convertDocxToPdfBlob(selected);
+            else if (ext === "pptx") blob = await (await import("@/services/pptxConverter")).convertPptxToPdfBlob(selected);
+            else throw error;
+          }
         }
-      } catch (clientErr) {
-        console.warn("Client-side conversion fallback to server API:", clientErr);
-      }
-
-      // Fallback to server API conversion
-      try {
-        const response = await convertFileToPDF(fileToUpload, (progress) => {
-          setUploadProgress(progress);
-        });
-
-        setUploadProgress(90);
-        setFileId(response.id);
-        setConvertedFileName(response.originalname);
-
-        // Retrieve converted PDF binary blob
-        const blob = await downloadConvertedPDF(response.id);
-        setUploadProgress(100);
+        signal.throwIfAborted();
+        setConvertedFileName(selected.name.replace(/\.[^.]+$/, "") + ".pdf");
         setUnlockedBlob(blob);
         setFlowState("success");
         toast.success("Document converted to PDF successfully!");
-      } catch (error: any) {
-        // Intelligent fallback: if DOCX or PPTX server conversion fails, use client rendering engine
-        if (ext.endsWith(".docx") || ext.endsWith(".doc")) {
-          try {
-            console.warn("Server DOCX conversion fallback to client engine:", error);
-            const blob = await convertDocxToPdfBlob(fileToUpload, (p) => setUploadProgress(p));
-            setUploadProgress(100);
-            const targetName = fileToUpload.name.replace(/\.docx?$/i, "") + ".pdf";
-            setConvertedFileName(targetName);
-            setUnlockedBlob(blob);
-            setFlowState("success");
-            toast.success("Document converted to PDF successfully!");
-            return;
-          } catch (clientFallbackErr) {
-            console.error("Client DOCX fallback failed:", clientFallbackErr);
-          }
-        } else if (ext.endsWith(".pptx") || ext.endsWith(".ppt")) {
-          try {
-            console.warn("Server presentation conversion fallback to client vector engine:", error);
-            const blob = await convertPptxToPdfBlob(fileToUpload, (p) => setUploadProgress(p));
-            setUploadProgress(100);
-            const targetName = fileToUpload.name.replace(/\.pptx?$/i, "") + ".pdf";
-            setConvertedFileName(targetName);
-            setUnlockedBlob(blob);
-            setFlowState("success");
-            toast.success("Presentation converted to PDF successfully!");
-            return;
-          } catch (clientFallbackErr) {
-            console.error("Client PPTX fallback failed:", clientFallbackErr);
-          }
+        return;
+      }
+
+      let local: Awaited<ReturnType<typeof runLocalQpdf>> | undefined;
+      if (supportsLocalQpdf()) {
+        try {
+          local = await runLocalQpdf({tool:"inspect",file:selected},signal);
+        } catch (error) {
+          if (!(error instanceof DOMException) || error.name !== "OperationError") throw error;
         }
-        
-        toast.error(error.message || "Conversion failed.");
+      }
+      if (local && !local.encrypted) {
+        setUnlockedBlob(local.bytes ? localPdfBlob(local.bytes) : selected);
+        setFlowState("success");
+        toast.success("PDF ready for download!");
+        return;
+      }
+      const response = local ? {id:null,encrypted:true,pdfHash:local.hash,autoDecrypted:false} : await (async () => {
+        report({ phase: "upload" });
+        return uploadPDF(selected, percent => {
+          report(percent === 100 ? { phase: "process" } : { phase: "upload", fraction: percent / 100 });
+        }, signal);
+      })();
+      signal.throwIfAborted();
+      setFileId(response.id);
+      if (response.encrypted) {
+        try {
+          const saved = localStorage.getItem("pdf_vault_" + response.pdfHash);
+          const item = saved ? JSON.parse(saved) : null;
+          if (item && typeof item.password === "string" && item.password) {
+            setVaultPassword(item.password);
+            setVaultHint(item.hint || "");
+            setFlowState("vault_prompt");
+            toast.info("Saved password found in vault.");
+            return;
+          }
+        } catch { /* The vault may be unavailable or contain an old entry. */ }
+        setFlowState("password_required");
+        setIsDialogOpen(true);
+        toast.info("This PDF is password protected.");
+      } else {
+        const blob = response.autoDecrypted && response.id ? await unlockPDF(response.id, "", signal) : selected;
+        signal.throwIfAborted();
+        setUnlockedBlob(blob);
+        setFlowState("success");
+        toast.success("PDF ready for download!");
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        toast.error(error instanceof Error ? error.message : "Could not process the file.");
         resetState();
       }
-      return;
-    }
-
-    setFlowState("uploading");
-    setUploadProgress(0);
-
-    try {
-      const response = await uploadPDF(fileToUpload, (progress) => {
-        setUploadProgress(progress);
-      });
-
-      setFileId(response.id);
-
-      if (mode === "lock") {
-        setFlowState("lock_config");
-      } else {
-        if (response.encrypted) {
-          // Check local vault first
-          const vaultKey = "pdf_vault_" + response.pdfHash;
-          const vaultItemStr = localStorage.getItem(vaultKey);
-          
-          if (vaultItemStr) {
-            try {
-              const item = JSON.parse(vaultItemStr);
-              if (item && item.password) {
-                setVaultPassword(item.password);
-                setVaultHint(item.hint || "");
-                setFlowState("vault_prompt");
-                toast.info("Saved password found in vault.");
-                return;
-              }
-            } catch (e) {
-              console.error("Error parsing local vault item:", e);
-            }
-          }
-
-          // If no vault entry, ask for password manually
-          setFlowState("password_required");
-          setIsDialogOpen(true);
-          toast.info("This PDF is password protected.");
-        } else {
-          // PDF is not password protected. We can decrypt it directly as a blob of the uploaded file
-          setUnlockedBlob(fileToUpload);
-          setFlowState("success");
-          toast.success("PDF is not encrypted. Ready for download!");
-        }
-      }
-    } catch (error: any) {
-      toast.error(error.message || "Upload failed.");
-      resetState();
-    }
+    } finally { finish(); }
   };
 
   const handlePasswordSubmit = async (password: string) => {
-    if (!fileId) return;
-
+    if (!file || job.current) return;
+    const { signal, finish } = startJob();
     setFlowState("unlocking");
-
     try {
-      const blob = await unlockPDF(fileId, password);
+      const blob = fileId ? await unlockPDF(fileId, password, signal)
+        : localPdfBlob((await runLocalQpdf({tool:"unlock",file,password},signal)).bytes);
+      signal.throwIfAborted();
       setUnlockedBlob(blob);
       setIsDialogOpen(false);
       setFlowState("success");
       toast.success("PDF unlocked successfully!");
-    } catch (error: any) {
-      setFlowState("password_required");
-      setIsDialogOpen(true);
-      toast.error(error.message || "Incorrect password. Please try again.");
-    }
+    } catch (error) {
+      if (!signal.aborted) {
+        setFlowState("password_required");
+        setIsDialogOpen(true);
+        toast.error(error instanceof Error ? error.message : "Incorrect password. Please try again.");
+      }
+    } finally { finish(); }
   };
 
   const handlePerformLock = async () => {
-    if (!fileId || !lockPassword) return;
-
+    if (!file || !lockPassword || job.current) return;
+    const { signal, report, finish } = startJob();
     setFlowState("unlocking");
-
     try {
-      const { blob, hash, hint } = await lockPDF(fileId, lockPassword, lockHint, saveToVault);
-      
+      const local = supportsLocalQpdf() ? await runLocalQpdf({
+        tool:"protect",file,password:lockPassword,hash:saveToVault,
+      },signal).catch(error => {
+        if (error instanceof DOMException && error.name === "OperationError") return undefined;
+        throw error;
+      }) : undefined;
+      const { blob, hash, hint } = local ? {blob:localPdfBlob(local.bytes),hash:local.hash,hint:lockHint} : await requestPdf("process-pdf", file, {
+        operation: "protect", password: lockPassword, hint: lockHint, saveToVault: String(saveToVault),
+      }, signal, report);
+      signal.throwIfAborted();
       if (saveToVault && hash) {
-        localStorage.setItem(
-          "pdf_vault_" + hash,
-          JSON.stringify({ password: lockPassword, hint: hint || "" })
-        );
-        console.log("Saved PDF password locally for hash:", hash);
+        try {
+          localStorage.setItem("pdf_vault_" + hash, JSON.stringify({ password: lockPassword, hint: hint || "" }));
+        } catch { toast.info("The PDF is protected. The browser could not save the password."); }
       }
-
       setUnlockedBlob(blob);
       setFlowState("success");
       toast.success("PDF locked successfully!");
-    } catch (error: any) {
-      toast.error(error.message || "Failed to encrypt document.");
-      setFlowState("lock_config");
-    }
+    } catch (error) {
+      if (!signal.aborted) {
+        toast.error(error instanceof Error ? error.message : "Failed to encrypt document.");
+        setFlowState("lock_config");
+      }
+    } finally { finish(); }
   };
 
   const handleDownload = () => {
@@ -374,9 +341,10 @@ export function UploadCard() {
   };
 
   const resetState = () => {
+    job.current?.abort();
     setFile(null);
     setFlowState("idle");
-    setUploadProgress(0);
+    setTransfer({ phase: "process" });
     setFileId(null);
     setUnlockedBlob(null);
     setConvertedFileName("");
@@ -411,9 +379,12 @@ export function UploadCard() {
   };
 
   const lockStrength = getPasswordStrength(lockPassword);
+  const percent = transfer.fraction === undefined ? undefined : Math.round(transfer.fraction * 100);
+  const label = (processing: string) => transfer.phase === "upload" ? "Uploading document…"
+    : transfer.phase === "download" ? "Receiving PDF…" : processing;
 
   return (
-    <div style={{ width: "100%" }}>
+    <div style={{ width: "100%" }} data-pdf-processing={isProcessing ? "" : undefined}>
       {/* Mode Selector Tabs (only shown when in idle state) */}
       {flowState === "idle" && (
         <div className="mode-tabs-container rise" style={{ animationDelay: "640ms" }}>
@@ -565,9 +536,10 @@ export function UploadCard() {
               exit={{ opacity: 0 }}
             >
               <LoadingState
-                progress={uploadProgress}
-                label="Uploading..."
+                progress={percent}
+                label={label("Checking the PDF…")}
                 fileName={file?.name}
+                onCancel={resetState}
               />
             </motion.div>
           )}
@@ -581,9 +553,10 @@ export function UploadCard() {
               exit={{ opacity: 0 }}
             >
               <LoadingState
-                progress={uploadProgress}
-                label="Converting document to PDF..."
+                progress={percent}
+                label={label("Converting document to PDF…")}
                 fileName={file?.name}
+                onCancel={resetState}
               />
             </motion.div>
           )}
@@ -634,8 +607,10 @@ export function UploadCard() {
               exit={{ opacity: 0 }}
             >
               <LoadingState
-                label={mode === "lock" ? "Encrypting document..." : "Decrypting document..."}
+                progress={percent}
+                label={label(mode === "lock" ? "Encrypting document…" : "Decrypting document…")}
                 fileName={file?.name}
+                onCancel={resetState}
               />
             </motion.div>
           )}

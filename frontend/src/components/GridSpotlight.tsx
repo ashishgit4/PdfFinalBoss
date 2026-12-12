@@ -22,7 +22,7 @@ export function GridSpotlight() {
       layer.removeAttribute("data-active");
     };
     const move = (event: PointerEvent) => {
-      if (!motion.matches || document.hidden || event.pointerType !== "mouse") return;
+      if (!motion.matches || document.hidden || event.pointerType !== "mouse" || surface.querySelector("[data-pdf-processing]")) return;
       x = event.clientX - radius;
       y = event.clientY - radius;
       if (frame) return;

@@ -1,15 +1,27 @@
 import { getDocument, GlobalWorkerOptions, OPS, ImageKind } from "pdfjs-dist";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import JSZip from "jszip";
+import { canvasBlob } from "./canvasBlob";
+export { canvasBlob } from "./canvasBlob";
 
 GlobalWorkerOptions.workerSrc = worker;
 
-export async function withPdf<T>(file: File, run: (pdf: Awaited<ReturnType<typeof getDocument>["promise"]>) => Promise<T>) {
-  const task = getDocument({data: await file.arrayBuffer(), isEvalSupported: false});
+export async function withPdf<T>(file: File, run: (pdf: Awaited<ReturnType<typeof getDocument>["promise"]>) => Promise<T>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const bytes = await file.arrayBuffer();
+  signal?.throwIfAborted();
+  const task = getDocument({data: bytes, isEvalSupported: false});
+  let disposal: Promise<void> | undefined;
+  const dispose = () => {
+    disposal ??= task.destroy().catch(() => {});
+    return disposal;
+  };
+  const abort = () => { void dispose(); };
+  signal?.addEventListener("abort",abort,{once:true});
   try {
     return await run(await task.promise);
   } finally {
-    await task.destroy();
+    signal?.removeEventListener("abort",abort);
+    await dispose();
   }
 }
 type Pdf = Parameters<Parameters<typeof withPdf>[1]>[0];
@@ -24,20 +36,15 @@ export async function render(pdf: Pdf, number: number, scale = 1.5) {
   await page.render({canvasContext: canvas.getContext("2d")!, viewport}).promise;
   return canvas;
 }
-export function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number) {
-  return new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => {
-    if (blob?.type === type) resolve(blob);
-    else reject(new Error("Your browser could not encode " + type));
-  }, type, quality));
-}
-
 type EmbeddedImage = {width:number; height:number; kind:number; bitmap?:ImageBitmap; data?:Uint8Array};
 
-export async function extractImages(file:File, progress:(n:number)=>void) {
+export async function extractImages(file:File, progress:(n:number)=>void, signal?: AbortSignal) {
   return withPdf(file,async pdf=>{
+    const {default: JSZip} = await import("jszip");
     const zip = new JSZip();
     let count = 0;
     for (let i=1;i<=pdf.numPages;i++) {
+      signal?.throwIfAborted();
       const page = await pdf.getPage(i);
       const operators = await page.getOperatorList();
       const seen = new Set<string>();
@@ -80,7 +87,7 @@ export async function extractImages(file:File, progress:(n:number)=>void) {
     }
     if (!count) throw new Error("No supported embedded raster images were found.");
     return {blob:await zip.generateAsync({type:"blob",mimeType:"application/zip"}),ext:"zip"};
-  });
+  },signal);
 }
 export async function readRows(pdf: Pdf, page: number) {
   const content = await (await pdf.getPage(page)).getTextContent();
@@ -108,6 +115,7 @@ export async function readRows(pdf: Pdf, page: number) {
 export const xml = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"})[c]!);
 
 async function office(rows: string[][], kind: "docx" | "xlsx") {
+  const {default: JSZip} = await import("jszip");
   const zip = new JSZip();
   const word = kind === "docx";
   const main = word ? "word/document.xml" : "xl/workbook.xml";
@@ -129,13 +137,19 @@ async function office(rows: string[][], kind: "docx" | "xlsx") {
   return zip.generateAsync({type:"blob", compression:"DEFLATE", mimeType: mime+(word?"wordprocessingml.document":"spreadsheetml.sheet")});
 }
 
-export async function exportPdf(file: File, format: string, progress: (n:number)=>void) {
+export async function exportPdf(file: File, format: string, progress: (n:number)=>void, options: {
+  signal?: AbortSignal;
+  onPreview?: (blob: Blob) => void;
+} = {}) {
+  const {signal,onPreview} = options;
   return withPdf(file, async pdf => {
     if (["txt","html","md","csv","docx","xlsx"].includes(format)) {
       const pages: string[][][] = [];
-      for (let i=1;i<=pdf.numPages;i++) {
-        pages.push(await readRows(pdf,i));
-        progress(i/pdf.numPages);
+      for (let i=1;i<=pdf.numPages;i+=2) {
+        signal?.throwIfAborted();
+        const batch = i < pdf.numPages ? [i,i+1] : [i];
+        pages.push(...await Promise.all(batch.map(page => readRows(pdf,page))));
+        progress(pages.length/pdf.numPages);
       }
       if (!pages.some(page => page.length)) throw new Error("This PDF has no selectable text. Run OCR before extracting text.");
       const rows = pages.flat();
@@ -147,12 +161,13 @@ export async function exportPdf(file: File, format: string, progress: (n:number)
         : pages.map((page,i) => (format === "md" ? "## Page "+(i+1)+"\n\n" : "")+page.map(plain).join("\n")).join("\n\n");
       return {blob:new Blob([text],{type:format === "html" ? "text/html" : "text/plain"}),ext:format};
     }
-    const zip = new JSZip();
     const slides = format === "pptx" ? new (await import("pptxgenjs")).default() : null;
+    const zip = !slides && (pdf.numPages > 1 || format === "zip") ? new (await import("jszip")).default() : null;
     if (slides) slides.layout = "LAYOUT_WIDE";
     const ext = format === "zip" ? "png" : format;
     let single: Blob | undefined;
     for (let i=1;i<=pdf.numPages;i++) {
+      signal?.throwIfAborted();
       const canvas = await render(pdf,i);
       if (slides) {
         const slide = slides.addSlide();
@@ -166,11 +181,12 @@ export async function exportPdf(file: File, format: string, progress: (n:number)
         single = new Blob([UTIF.encodeImage(canvas.getContext("2d")!.getImageData(0,0,canvas.width,canvas.height).data.buffer,canvas.width,canvas.height)],{type:"image/tiff"});
       } else single = await canvasBlob(canvas, ext === "jpg" ? "image/jpeg" : "image/"+ext, 0.92);
       canvas.width = 0;
-      if (!slides && single && (pdf.numPages > 1 || format === "zip")) zip.file("page-"+String(i).padStart(String(pdf.numPages).length,"0")+"."+ext,single);
+      if (i === 1 && single && /^(image\/jpeg|image\/png|image\/webp)$/.test(single.type)) onPreview?.(single);
+      if (zip && single) zip.file("page-"+String(i).padStart(String(pdf.numPages).length,"0")+"."+ext,single);
       progress(i/pdf.numPages);
     }
     if (slides) return {blob:await slides.write({outputType:"blob"}) as Blob,ext:format};
     if (pdf.numPages === 1 && format !== "zip") return {blob:single!,ext};
-    return {blob:await zip.generateAsync({type:"blob",mimeType:"application/zip"}),ext:"zip"};
-  });
+    return {blob:await zip!.generateAsync({type:"blob",mimeType:"application/zip"}),ext:"zip"};
+  },signal);
 }
