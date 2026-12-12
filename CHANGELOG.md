@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.0
+
+- Brings the redesigned 70-tool workspace, browser PDF processing, and improved mobile uploads into one major release.
+
 ## 1.6.1
 
 - Uses Amazon Ember for the website interface.

@@ -20,6 +20,10 @@ export function Footer() {
                         <strong>v{version}</strong>
                         <span className="version-current">Current</span>
                       </div>
+                      <p className="version-description">Redesigned 70-tool workspace with browser PDF processing and improved mobile uploads.</p>
+                    </section>
+                    <section className="version-release">
+                      <div className="version-release-heading"><strong>v1.6.1</strong></div>
                       <p className="version-description">Amazon Ember typography and improved upload layouts on phones.</p>
                     </section>
                     <section className="version-release">
