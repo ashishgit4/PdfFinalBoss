@@ -14,7 +14,16 @@
     <meta name="twitter:card" content="summary">
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="loading-skeleton loading-skeleton--page" role="status">
+        <span class="loading-skeleton-label">Loading PDF tools…</span>
+        <div class="loading-skeleton-shapes" aria-hidden="true">
+          <div class="loading-skeleton-bar"></div>
+          <div class="loading-skeleton-bar loading-skeleton-bar--short"></div>
+          <div class="loading-skeleton-block"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

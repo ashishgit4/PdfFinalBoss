@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, ArrowUpRight, FileText, Search, Upload } from "lucide-react";
 import { groups, tools, type Group, type Tool } from "@/services/toolCatalog";
+import { LoadingSkeleton } from "@/components/LoadingSkeleton";
 
 const historyKey = "pdf-final-boss-recent-tools";
 const popular = ["to-word","from-jpg","merge","split","compress","protect"];
@@ -115,7 +116,12 @@ function ToolForm({tool,onSuccess}: {tool:Tool; onSuccess:()=>void}) {
       </div>
       {error && <p role="alert" className="workspace-error">{error}</p>}
       <button className="workspace-primary" disabled={progress!==null} type="submit">{progress===null ? tool.server ? "Upload and process" : "Process file" : "Processing…"}</button>
-      {progress!==null && <progress aria-label="Processing progress" value={progress || undefined} max={1} />}
+      {progress!==null && (
+        <div>
+          <progress aria-label="Processing progress" value={progress || undefined} max={1} />
+          <LoadingSkeleton label="Preparing your download…" layout="result" />
+        </div>
+      )}
       {output && <div className="workspace-result">
         <a className="workspace-primary" href={output.url} download={output.name}><ArrowDownToLine size={16}/> Download {output.name.split(".").pop()?.toUpperCase()}</a>
         {output.preview && <details><summary>Preview PDF</summary><iframe src={output.url} title="Generated PDF preview" loading="lazy" /></details>}

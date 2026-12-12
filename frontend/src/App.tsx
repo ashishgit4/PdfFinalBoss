@@ -4,6 +4,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Home } from "@/pages/Home";
+import { LoadingSkeleton } from "@/components/LoadingSkeleton";
 
 const BuyMeCoffeePage = lazy(() => import("@/pages/BuyMeCoffeePage"));
 
@@ -22,7 +23,7 @@ export function App() {
     <ErrorBoundary>
       <ThemeProvider defaultTheme="system" storageKey="theme">
         <BrowserRouter>
-          <Suspense fallback={<div className="min-h-screen bg-black" />}>
+          <Suspense fallback={<LoadingSkeleton label="Loading page…" layout="page" />}>
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/buy-me-a-coffee" element={<BuyMeCoffeePage />} />

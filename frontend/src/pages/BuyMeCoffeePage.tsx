@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowLeft, Heart, Copy, Check, Globe, CreditCard } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { GridSpotlight } from "@/components/GridSpotlight";
 
 export function BuyMeCoffeePage() {
   const handleKofiClick = () => {
@@ -27,6 +28,7 @@ export function BuyMeCoffeePage() {
       className="site-grid min-h-screen w-full bg-black text-[#F5F5F5] flex flex-col items-center justify-between relative overflow-x-hidden selection:bg-white/10 selection:text-white"
       style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif' }}
     >
+      <GridSpotlight />
       
       {/* Container restricted to max-width: 1180px */}
       <div className="w-full max-w-[1180px] mx-auto px-6 sm:px-10 flex flex-col min-h-screen justify-between py-6 md:py-8">
