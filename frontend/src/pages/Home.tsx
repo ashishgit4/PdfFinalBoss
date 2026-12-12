@@ -5,6 +5,7 @@ import { Features } from "@/components/Features";
 import { FAQ } from "@/components/FAQ";
 import { Footer } from "@/components/Footer";
 import { KoFi } from "@/components/KoFi";
+import { CommunityStrip } from "@/components/CommunityStrip";
 
 export function Home() {
   const [theme, setTheme] = useState<"day" | "night">("night");
@@ -84,6 +85,7 @@ export function Home() {
           <FAQ />
         </main>
 
+        <CommunityStrip />
         <Footer />
         <KoFi />
       </div>
